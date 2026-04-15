@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simulatore Universo Generativo Infinito</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: #fff; }
+        canvas { display: block; }
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+        .panel { background: rgba(10, 15, 30, 0.85); border: 1px solid rgba(100, 200, 255, 0.3); padding: 15px; border-radius: 8px; pointer-events: auto; backdrop-filter: blur(5px); }
+        #controls { position: absolute; top: 10px; left: 10px; width: 300px; max-height: 90vh; overflow-y: auto; }
+        #info-panel { position: absolute; top: 10px; right: 10px; width: 300px; display: none; }
+        #hud { position: absolute; bottom: 10px; left: 10px; font-size: 12px; opacity: 0.7; }
+        h2 { margin: 0 0 10px 0; font-size: 16px; color: #4db8ff; text-transform: uppercase; letter-spacing: 1px; }
+        h3 { margin: 10px 0 5px 0; font-size: 14px; color: #aaa; border-bottom: 1px solid #333; }
+        label { display: block; margin: 8px 0 4px; font-size: 12px; color: #ccc; }
+        input[type="text"], input[type="number"], select { width: 100%; background: rgba(0,0,0,0.5); border: 1px solid #444; color: #fff; padding: 6px; border-radius: 4px; box-sizing: border-box; }
+        button { background: linear-gradient(45deg, #0066cc, #0099ff); border: none; color: white; padding: 8px 12px; border-radius: 4px; cursor: pointer; width: 100%; margin-top: 5px; font-weight: bold; transition: 0.2s; }
+        button:hover { filter: brightness(1.2); }
+        .stat-row { display: flex; justify-content: space-between; font-size: 12px; margin: 4px 0; }
+        .stat-val { color: #4db8ff; font-family: monospace; }
+        #loading { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 24px; color: #4db8ff; display: none; }
+        .slider-container { display: flex; align-items: center; gap: 10px; }
+        input[type="range"] { flex-grow: 1; }
+    </style>
+    <!-- Import Three.js and dependencies -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div id="controls" class="panel">
+            <h2>Configurazione Universo</h2>
+            
+            <label for="seed-input">Seed Generativo</label>
+            <div style="display:flex; gap:5px;">
+                <input type="text" id="seed-input" placeholder="Inserisci seed o lascia vuoto per casuale">
+                <button id="btn-random-seed" style="width:auto;">🎲</button>
+            </div>
+            <button id="btn-generate">Rigenera Universo</button>
+
+            <h3>Visualizzazione</h3>
+            <label>Densità Oggetti (LOD)</label>
+            <div class="slider-container">
+                <input type="range" id="density-slider" min="1" max="5" value="3">
+                <span id="density-val">Medio</span>
+            </div>
+
+            <label>Velocità Simulazione</label>
+            <div class="slider-container">
+                <input type="range" id="time-slider" min="0" max="100" value="1">
+                <span id="time-val">1x</span>
+            </div>
+
+            <label style="margin-top:10px; display:flex; align-items:center; gap:5px;">
+                <input type="checkbox" id="chk-darkmatter" checked> Mostra Materia Oscura
+            </label>
+            <label style="display:flex; align-items:center; gap:5px;">
+                <input type="checkbox" id="chk-labels" checked> Etichette Nome
+            </label>
+
+            <h3>Navigazione</h3>
+            <div style="font-size:11px; color:#888; line-height:1.4;">
+                • Click SX + Trascina: Ruota<br>
+                • Click DX + Trascina: Sposta<br>
+                • Rotella: Zoom<br>
+                • Doppio Click: Viaggia verso oggetto
+            </div>
+        </div>
+
+        <div id="info-panel" class="panel">
+            <h2 id="obj-name">Nome Oggetto</h2>
+            <div id="obj-type" style="color:#aaa; font-size:12px; margin-bottom:10px;">Tipo</div>
+            
+            <div id="obj-stats">
+                <!-- Popolato dinamicamente -->
+            </div>
+
+            <h3>Azioni</h3>
+            <button id="btn-focus">Metti a fuoco</button>
+            <button id="btn-scan" style="background: linear-gradient(45deg, #cc6600, #ff9900);">Scansiona Composizione</button>
+        </div>
+
+        <div id="hud" class="panel" style="border:none; background:transparent;">
+            Posizione: <span id="hud-pos" class="stat-val">0, 0, 0</span> ly<br>
+            Oggetti nel raggio: <span id="hud-count" class="stat-val">0</span><br>
+            FPS: <span id="hud-fps" class="stat-val">60</span>
+        </div>
+
+        <div id="loading">Generazione Realtà in corso...</div>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { ImprovedNoise } from 'three/addons/math/ImprovedNoise.js';
+
+        // --- CONFIGURAZIONE GLOBALE ---
+        const CONFIG = {
+            chunkSize: 1000, // Dimensione di un settore in anni luce
+            renderDistance: 4, // Quanti chunk caricare intorno al player
+            maxStarsPerChunk: 5000,
+            scale: 0.01, // Fattore di scala per il rendering
+        };
+
+        let state = {
+            seed: Math.floor(Math.random() * 1000000),
+            timeSpeed: 1,
+            density: 3,
+            showDarkMatter: true,
+            selectedObject: null,
+            cameraTarget: new THREE.Vector3(0,0,0)
+        };
+
+        // --- MOTORE DI GENERAZIONE PROCEDURALE (PSEUDO-RANDOM) ---
+        class SeededRandom {
+            constructor(seed) {
+                this.seed = seed % 2147483647;
+                if (this.seed <= 0) this.seed += 2147483646;
+            }
+            next() {
+                return this.seed = this.seed * 16807 % 2147483647 / 2147483647;
+            }
+            range(min, max) {
+                return min + this.next() * (max - min);
+            }
+            pick(array) {
+                return array[Math.floor(this.next() * array.length)];
+            }
+        }
+
+        // Generatore di rumore Perlin semplice per distribuzione strutturale
+        const noise = new ImprovedNoise();
+        
+        function getGalaxyDensity(x, y, z, seed) {
+            // Usa coordinate e seed per creare una struttura a filamenti stabile
+            const s = seed * 0.0001;
+            let n = noise.noise(x * 0.002 + s, y * 0.002 + s, z * 0.002 + s);
+            n += 0.5 * noise.noise(x * 0.01 + s, y * 0.01 + s, z * 0.01 + s);
+            return Math.max(0, n); // 0 = vuoto, 1 = denso
+        }
+
+        // --- CLASSI ENTITÀ ---
+        class CelestialBody {
+            constructor(type, x, y, z, seedVal) {
+                this.type = type;
+                this.position = new THREE.Vector3(x, y, z);
+                this.seedVal = seedVal;
+                this.rng = new SeededRandom(Math.abs(seedVal));
+                
+                // Proprietà fisiche simulate
+                this.mass = this.rng.range(1, 100); 
+                this.radius = 1;
+                this.color = '#ffffff';
+                this.name = this.generateName();
+                this.age = this.rng.range(1, 13.8); // Miliardi di anni
+                this.temperature = 3000;
+                
+                this.initProperties();
+            }
+
+            generateName() {
+                const prefixes = ["Kepler", "Gliese", "HD", "TRAPPIST", "Proxima", "Alpha", "Beta", "XO"];
+                const suffixes = ["b", "c", "d", "e", "f", "g", "h"];
+                const num = Math.floor(this.rng.next() * 9000) + 100;
+                
+                if (this.type === 'star') return `${this.rng.pick(prefixes)}-${num}`;
+                if (this.type === 'planet') return `${this.rng.pick(prefixes)}-${num}${this.rng.pick(suffixes)}`;
+                if (this.type === 'blackhole') return `Sgr-${Math.floor(this.rng.next()*1000)}*`;
+                return `Obj-${Math.floor(this.rng.next()*10000)}`;
+            }
+
+            initProperties() {
+                switch(this.type) {
+                    case 'star':
+                        const spectralClasses = [
+                            { name: 'O', color: 0x9bb0ff, temp: 30000, mass: 20 },
+                            { name: 'B', color: 0xaabfff, temp: 20000, mass: 10 },
+                            { name: 'A', color: 0xcbf3ff, temp: 9000, mass: 3 },
+                            { name: 'F', color: 0xfef8ff, temp: 7000, mass: 1.5 },
+                            { name: 'G', color: 0xfff4ea, temp: 5500, mass: 1 }, // Sole
+                            { name: 'K', color: 0xffd2a1, temp: 4000, mass: 0.8 },
+                            { name: 'M', color: 0xffcc6f, temp: 3000, mass: 0.4 }
+                        ];
+                        const cls = this.rng.pick(spectralClasses);
+                        this.color = '#' + cls.color.toString(16);
+                        this.temperature = cls.temp;
+                        this.mass = cls.mass * this.rng.range(0.8, 1.2);
+                        this.radius = this.mass * 0.5; // Semplificato
+                        break;
+                    case 'planet':
+                        const types = ['Roccioso', 'Gigante Gassoso', 'Ghiacciato', 'Lavico'];
+                        const pType = this.rng.pick(types);
+                        if(pType === 'Gigante Gassoso') {
+                            this.color = '#' + new THREE.Color().setHSL(this.rng.next(), 0.5, 0.5).getHex().toString(16);
+                            this.radius = this.rng.range(5, 15);
+                            this.mass = this.rng.range(50, 300);
+                        } else {
+                            this.color = '#' + new THREE.Color().setHSL(this.rng.next(0.1, 0.3), 0.3, 0.5).getHex().toString(16);
+                            this.radius = this.rng.range(0.5, 2);
+                            this.mass = this.rng.range(0.1, 5);
+                        }
+                        break;
+                    case 'blackhole':
+                        this.color = '#000000';
+                        this.radius = this.rng.range(10, 50); // Orizzonte degli eventi
+                        this.mass = this.rng.range(1000, 1000000);
+                        break;
+                    case 'nebula':
+                        this.color = '#' + new THREE.Color().setHSL(this.rng.next(0.5, 0.9), 0.8, 0.6).getHex().toString(16);
+                        this.radius = this.rng.range(50, 200);
+                        this.mass = 5000;
+                        break;
+                }
+            }
+
+            getStats() {
+                return {
+                    "Tipo": this.type.charAt(0).toUpperCase() + this.type.slice(1),
+                    "Massa": `${this.mass.toFixed(2)} M☉`,
+                    "Raggio": `${this.radius.toFixed(2)} R☉`,
+                    "Temperatura": `${Math.round(this.temperature)} K`,
+                    "Età": `${this.age.toFixed(1)} Mrd anni`,
+                    "Distanza": `${this.position.length().toFixed(1)} ly`
+                };
+            }
+        }
+
+        // --- GESTORE MONDO (CHUNK SYSTEM) ---
+        class UniverseManager {
+            constructor(scene) {
+                this.scene = scene;
+                this.chunks = new Map(); // Key: "x,y,z", Value: ChunkData
+                this.objects = []; // Tutti gli oggetti attivi per raycasting
+                this.starMesh = null;
+                this.darkMatterMesh = null;
+                
+                // Geometrie condivise per performance
+                this.starGeo = new THREE.BufferGeometry();
+                this.dmGeo = new THREE.BufferGeometry();
+            }
+
+            updateChunks(cameraPos) {
+                const cx = Math.floor(cameraPos.x / CONFIG.chunkSize);
+                const cy = Math.floor(cameraPos.y / CONFIG.chunkSize);
+                const cz = Math.floor(cameraPos.z / CONFIG.chunkSize);
+
+                const activeKeys = new Set();
+
+                // Carica chunk vicini
+                for(let x = -CONFIG.renderDistance; x <= CONFIG.renderDistance; x++) {
+                    for(let y = -CONFIG.renderDistance; y <= CONFIG.renderDistance; y++) {
+                        for(let z = -CONFIG.renderDistance; z <= CONFIG.renderDistance; z++) {
+                            const key = `${cx+x},${cy+y},${cz+z}`;
+                            activeKeys.add(key);
+                            
+                            if(!this.chunks.has(key)) {
+                                this.generateChunk(cx+x, cy+y, cz+z);
+                            }
+                        }
+                    }
+                }
+
+                // Scarica chunk lontani
+                for(const key of this.chunks.keys()) {
+                    if(!activeKeys.has(key)) {
+                        this.removeChunk(key);
+                    }
+                }
+
+                this.updateVisuals();
+                document.getElementById('hud-count').innerText = this.objects.length;
+            }
+
+            generateChunk(cx, cy, cz) {
+                const key = `${cx},${cy},${cz}`;
+                const chunkData = { stars: [], planets: [], blackholes: [], nebulas: [] };
+                const offsetX = cx * CONFIG.chunkSize;
+                const offsetY = cy * CONFIG.chunkSize;
+                const offsetZ = cz * CONFIG.chunkSize;
+
+                // Determina densità in questo punto dello spazio
+                const densityFactor = getGalaxyDensity(offsetX, offsetY, offsetZ, state.seed);
+                
+                if(densityFactor > 0.1) {
+                    const rng = new SeededRandom(state.seed + Math.abs(cx*1000 + cy*100 + cz));
+                    const count = Math.floor(CONFIG.maxStarsPerChunk * densityFactor * (state.density/5));
+
+                    for(let i=0; i<count; i++) {
+                        const lx = rng.range(-CONFIG.chunkSize/2, CONFIG.chunkSize/2);
+                        const ly = rng.range(-CONFIG.chunkSize/2, CONFIG.chunkSize/2);
+                        const lz = rng.range(-CONFIG.chunkSize/2, CONFIG.chunkSize/2);
+                        
+                        const gx = offsetX + lx;
+                        const gy = offsetY + ly;
+                        const gz = offsetZ + lz;
+
+                        // Tipo di oggetto basato su probabilità e densità locale
+                        const roll = rng.next();
+                        let type = 'star';
+                        if(roll > 0.98 && densityFactor > 0.6) type = 'blackhole';
+                        else if(roll > 0.95) type = 'nebula';
+                        else if(roll > 0.6) type = 'planet'; // Semplificazione: pianeti fluttuanti o legati a stelle non simulate qui per perf
+
+                        const obj = new CelestialBody(type, gx, gy, gz, state.seed + i);
+                        chunkData.stars.push(obj); // Mettiamo tutto in stars per il rendering point cloud per ora
+                        this.objects.push(obj);
+                    }
+                }
+
+                this.chunks.set(key, chunkData);
+            }
+
+            removeChunk(key) {
+                const data = this.chunks.get(key);
+                // Rimuovi oggetti dalla lista globale
+                this.objects = this.objects.filter(obj => !data.stars.includes(obj));
+                this.chunks.delete(key);
+            }
+
+            updateVisuals() {
+                // Ottimizzazione: Ricrea solo se cambiato drasticamente, qui ricreiamo per semplicità del demo
+                // In produzione userebbe BufferAttribute updates
+                
+                const positions = [];
+                const colors = [];
+                const sizes = [];
+                const dmPositions = [];
+
+                this.objects.forEach(obj => {
+                    positions.push(obj.position.x, obj.position.y, obj.position.z);
+                    
+                    const c = new THREE.Color(obj.color);
+                    colors.push(c.r, c.g, c.b);
+                    
+                    // Dimensione basata su tipo e distanza camera (billboard scaling handled in shader ideally)
+                    let size = obj.radius;
+                    if(obj.type === 'star') size = Math.log(obj.mass) * 2;
+                    if(obj.type === 'blackhole') size = 5;
+                    sizes.push(size);
+
+                    if(state.showDarkMatter && Math.random() > 0.7) {
+                        // Simula alone di materia oscura attorno alle masse grandi
+                        dmPositions.push(
+                            obj.position.x + (Math.random()-0.5)*20,
+                            obj.position.y + (Math.random()-0.5)*20,
+                            obj.position.z + (Math.random()-0.5)*20
+                        );
+                    }
+                });
+
+                // Setup Star Mesh
+                if(this.starMesh) this.scene.remove(this.starMesh);
+                this.starGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+                this.starGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+                this.starGeo.setAttribute('size', new THREE.Float32BufferAttribute(sizes, 1));
+
+                const starMat = new THREE.PointsMaterial({ 
+                    size: 0.8, 
+                    vertexColors: true,
+                    blending: THREE.AdditiveBlending,
+                    depthWrite: false,
+                    transparent: true,
+                    opacity: 0.8
+                });
+                this.starMesh = new THREE.Points(this.starGeo, starMat);
+                this.scene.add(this.starMesh);
+
+                // Setup Dark Matter Mesh
+                if(this.darkMatterMesh) this.scene.remove(this.darkMatterMesh);
+                if(dmPositions.length > 0) {
+                    this.dmGeo.setAttribute('position', new THREE.Float32BufferAttribute(dmPositions, 3));
+                    const dmMat = new THREE.PointsMaterial({
+                        color: 0x4400aa,
+                        size: 1.5,
+                        transparent: true,
+                        opacity: 0.15,
+                        blending: THREE.AdditiveBlending
+                    });
+                    this.darkMatterMesh = new THREE.Points(this.dmGeo, dmMat);
+                    this.scene.add(this.darkMatterMesh);
+                }
+            }
+        }
+
+        // --- SETUP SCENA THREE.JS ---
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x000000, 0.0005);
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 20000);
+        camera.position.set(0, 0, 500);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.body.appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.maxDistance = 5000;
+
+        const universe = new UniverseManager(scene);
+
+        // --- INTERAZIONE UTENTE ---
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+
+        function onDoubleClick(event) {
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+            raycaster.setFromCamera(mouse, camera);
+
+            // Raycast contro i punti è complesso, facciamo una ricerca prossimità semplice per il demo
+            // Proietta un raggio e trova l'oggetto più vicino alla linea
+            const intersectPoint = new THREE.Vector3();
+            raycaster.ray.at(1000, intersectPoint); // Punto lontano
+
+            let closestObj = null;
+            let minDist = Infinity;
+
+            // Ottimizzazione: controlla solo oggetti nei chunk vicini
+            universe.objects.forEach(obj => {
+                const dist = obj.position.distanceTo(intersectPoint); // Approssimazione
+                // Calcolo distanza punto-retta reale sarebbe meglio, ma questo basta per "click near"
+                const screenPos = obj.position.clone().project(camera);
+                const dx = screenPos.x - mouse.x;
+                const dy = screenPos.y - mouse.y;
+                if(Math.sqrt(dx*dx + dy*dy) < 0.02 && obj.position.distanceTo(camera.position) < minDist) {
+                    minDist = obj.position.distanceTo(camera.position);
+                    closestObj = obj;
+                }
+            });
+
+            if(closestObj) {
+                selectObject(closestObj);
+                // Anima camera verso oggetto
+                const targetPos = closestObj.position.clone().add(new THREE.Vector3(20, 10, 20));
+                controls.target.copy(closestObj.position);
+                // Smooth move logic omitted for brevity, instant jump for now
+                camera.position.copy(targetPos);
+            }
+        }
+
+        function selectObject(obj) {
+            state.selectedObject = obj;
+            const panel = document.getElementById('info-panel');
+            panel.style.display = 'block';
+            document.getElementById('obj-name').innerText = obj.name;
+            document.getElementById('obj-type').innerText = obj.type.toUpperCase();
+            
+            const statsDiv = document.getElementById('obj-stats');
+            statsDiv.innerHTML = '';
+            const stats = obj.getStats();
+            for(const [key, val] of Object.entries(stats)) {
+                statsDiv.innerHTML += `<div class="stat-row"><span>${key}</span><span class="stat-val">${val}</span></div>`;
+            }
+        }
+
+        // --- UI EVENTS ---
+        document.getElementById('btn-random-seed').addEventListener('click', () => {
+            document.getElementById('seed-input').value = Math.floor(Math.random() * 1000000);
+        });
+
+        document.getElementById('btn-generate').addEventListener('click', () => {
+            const seedInput = document.getElementById('seed-input').value;
+            state.seed = seedInput ? parseInt(seedInput) : Math.floor(Math.random() * 1000000);
+            
+            // Reset
+            scene.clear();
+            scene.fog = new THREE.FogExp2(0x000000, 0.0005);
+            scene.add(universe.starMesh ? universe.starMesh : new THREE.Group()); // Re-add later
+            universe.chunks.clear();
+            universe.objects = [];
+            camera.position.set(0,0,500);
+            controls.target.set(0,0,0);
+            
+            document.getElementById('loading').style.display = 'block';
+            setTimeout(() => {
+                universe.updateChunks(camera.position);
+                document.getElementById('loading').style.display = 'none';
+            }, 100);
+        });
+
+        document.getElementById('density-slider').addEventListener('input', (e) => {
+            state.density = parseInt(e.target.value);
+            const labels = ["Minima", "Bassa", "Media", "Alta", "Estrema"];
+            document.getElementById('density-val').innerText = labels[state.density-1];
+            // Trigger refresh
+            universe.chunks.clear();
+            universe.objects = [];
+            universe.updateChunks(camera.position);
+        });
+
+        document.getElementById('time-slider').addEventListener('input', (e) => {
+            state.timeSpeed = parseInt(e.target.value);
+            document.getElementById('time-val').innerText = state.timeSpeed + 'x';
+        });
+
+        document.getElementById('chk-darkmatter').addEventListener('change', (e) => {
+            state.showDarkMatter = e.target.checked;
+            universe.updateVisuals();
+        });
+
+        window.addEventListener('dblclick', onDoubleClick);
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // --- LOOP PRINCIPALE ---
+        const clock = new THREE.Clock();
+        let frameCount = 0;
+        let lastFpsTime = 0;
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            const delta = clock.getDelta();
+            controls.update();
+
+            // Aggiorna chunk se ci si muove troppo
+            if(frameCount % 30 === 0) {
+                universe.updateChunks(camera.position);
+                document.getElementById('hud-pos').innerText = 
+                    `${camera.position.x.toFixed(0)}, ${camera.position.y.toFixed(0)}, ${camera.position.z.toFixed(0)}`;
+            }
+
+            // Animazione semplice stelle (twinkle) o movimento materia oscura
+            if(universe.starMesh) {
+                universe.starMesh.rotation.y += 0.0001 * state.timeSpeed;
+            }
+
+            // FPS Counter
+            frameCount++;
+            const now = performance.now();
+            if(now - lastFpsTime >= 1000) {
+                document.getElementById('hud-fps').innerText = frameCount;
+                frameCount = 0;
+                lastFpsTime = now;
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // Avvio iniziale
+        document.getElementById('btn-generate').click();
+        animate();
+
+    </script>
+</body>
+</html>
